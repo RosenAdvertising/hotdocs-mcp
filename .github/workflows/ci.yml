@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   ci:
-    uses: RosenAdvertising/oss-workflows/.github/workflows/ci.yml@d1bff32cee8cba8f4053c17902d9eaef9eb41a91 # v2
+    uses: RosenAdvertising/oss-workflows/.github/workflows/ci.yml@81f0631fe0a553dc015e31ee7cb8cdd758c7ac46 # v4.3
     secrets:
       SOCKET_SECURITY_API_KEY: ${{ secrets.SOCKET_SECURITY_API_KEY }}
