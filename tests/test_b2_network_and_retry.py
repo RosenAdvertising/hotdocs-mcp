@@ -45,7 +45,8 @@ async def test_network_failure_on_api_call_gets_network_message(
 
     assert result.is_error is True
     text = result.content[0].text  # type: ignore[union-attr]
-    assert text.startswith(NETWORK_MESSAGE)
+    code = "TIMEOUT" if isinstance(error, httpx.TimeoutException) else "UPSTREAM_ERROR"
+    assert text.startswith(f"{code}: {NETWORK_MESSAGE}")
     assert "could not be completed" not in text
     assert SENTINEL not in text
 
@@ -65,7 +66,8 @@ async def test_network_failure_on_sign_in_gets_network_message(
 
     assert result.is_error is True
     text = result.content[0].text  # type: ignore[union-attr]
-    assert text.startswith(NETWORK_MESSAGE)
+    code = "TIMEOUT" if isinstance(error, httpx.TimeoutException) else "UPSTREAM_ERROR"
+    assert text.startswith(f"{code}: {NETWORK_MESSAGE}")
     assert SENTINEL not in text
 
 
@@ -117,7 +119,7 @@ WRITE_CASES = [
 ]
 
 
-@pytest.mark.parametrize("status", [500, 503, 429])
+@pytest.mark.parametrize("status", [500, 503, 429, 401])
 @pytest.mark.parametrize(("tool", "arguments", "method", "path"), WRITE_CASES)
 @respx.mock
 async def test_write_tool_is_sent_once_on_retryable_status(

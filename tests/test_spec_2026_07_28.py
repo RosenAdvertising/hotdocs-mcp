@@ -139,8 +139,8 @@ async def test_cacheable_results_are_complete_private_and_deterministic() -> Non
     assert first["tools"] == second["tools"]
     assert len(first["tools"]) == 13
     assert all(tool["inputSchema"]["type"] == "object" for tool in first["tools"])
-    assert prompts["prompts"] == []
-    assert resources["resources"] == []
+    assert len(prompts["prompts"]) == 5
+    assert len(resources["resources"]) == 4
     assert templates["resourceTemplates"] == []
 
 

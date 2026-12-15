@@ -6,7 +6,7 @@ from typing import Any, get_args
 
 import httpx
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata
 
 from hotdocs_mcp.client import HotDocsAPIError, HotDocsClient, HotDocsError, HotDocsTransportError
@@ -52,35 +52,44 @@ class LazyClient:
 
 
 def safe_error(exc: Exception) -> ToolError:
-    """Map error types/status codes; never interpolate exception or vendor text."""
+    """Classify failures using only status codes, types and local validation messages."""
     if isinstance(exc, ConfigError):
-        return ToolError(CONFIGURATION_HELP)
+        return ToolError(f"AUTH_FAILED: {CONFIGURATION_HELP}")
     if isinstance(exc, HotDocsAPIError):
         status = exc.status_code
         if status == 401:
-            message = "Authentication failed. Check credentials with hotdocs-mcp-setup."
+            message = "AUTH_FAILED: Authentication failed. Check hotdocs-mcp-setup."
         elif status == 403:
-            message = "Access denied. Check account permissions and API scopes for this operation."
+            message = "PERMISSION_DENIED: Access denied. Check account permissions and API scopes."
         elif status == 404:
-            message = "Resource not found. Check the record ID and account access."
+            message = "NOT_FOUND: Resource not found. Check the record ID and account access."
+        elif status in (408, 504):
+            message = "TIMEOUT: Request timed out. Check the write outcome before retrying."
         elif status == 429:
-            message = "Rate limit reached. Wait before retrying; check any write result first."
-        elif isinstance(status, int) and 500 <= status <= 599:
-            message = "Service unavailable. Check whether any write completed before retrying."
+            message = "RATE_LIMITED: Rate limit reached. Wait and check any write before retrying."
+        elif status in (405, 501):
+            message = "UNSUPPORTED: Operation unavailable. Check API support for this operation."
+        elif 500 <= status <= 599:
+            message = (
+                "UPSTREAM_ERROR: Service unavailable. "
+                "Check whether any write completed before retrying."
+            )
         else:
-            message = "Request rejected or response invalid. Check inputs and API configuration."
+            message = "VALIDATION_ERROR: Request rejected. Check inputs and API configuration."
         return ToolError(message)
     if isinstance(exc, (httpx.RequestError, HotDocsTransportError)):
-        return ToolError(NETWORK_ERROR_MESSAGE)
-    if type(exc) in (ToolError, HotDocsError):
-        return exc
+        cause = exc.__cause__ if isinstance(exc, HotDocsTransportError) else exc
+        code = "TIMEOUT" if isinstance(cause, httpx.TimeoutException) else "UPSTREAM_ERROR"
+        return ToolError(f"{code}: {NETWORK_ERROR_MESSAGE}")
+    if type(exc) is HotDocsError:
+        return ToolError(f"VALIDATION_ERROR: {exc}")
     if isinstance(exc, ValueError):
         return ToolError(
-            "Invalid tool input or response. Check the tool schema and supplied values."
+            "VALIDATION_ERROR: Invalid tool input. Check the tool schema and supplied values."
         )
     return ToolError(
-        "The operation could not be completed. Check configuration and service availability; "
-        "check whether any write completed before retrying."
+        "UPSTREAM_ERROR: The operation could not be completed. Check configuration, "
+        "service availability and whether any write completed before retrying."
     )
 
 
@@ -110,14 +119,22 @@ class SafeMCPServer(MCPServer):
                 tool.fn_metadata = TextPreservingMetadata(**tool.fn_metadata.model_dump())
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
-        validate_path_arguments(name, arguments)
-        validate_url_arguments(arguments)
+        # The SDK parses JSON-looking strings before Pydantic sees them. Require
+        # real JSON booleans here so neither approval nor attestation can be coerced.
+        for key in ("confirm", "answer_xml_is_xsd_validated"):
+            if key in arguments and type(arguments[key]) is not bool:
+                raise ToolError(f"VALIDATION_ERROR: {key} must be a boolean. Supply true or false.")
+        try:
+            validate_path_arguments(name, arguments)
+            validate_url_arguments(arguments)
+        except ToolError as exc:
+            raise ToolError(f"VALIDATION_ERROR: {exc}") from None
+        if self._tool_manager.get_tool(name) is None:
+            raise ToolError("UNSUPPORTED: Unknown tool. Check the list of registered tools.")
         try:
             return await super().call_tool(name, arguments, context)
-        except UnexpectedToolError as exc:
-            raise safe_error(exc.__cause__ or exc) from None
         except ToolError as exc:
-            # The SDK wraps deliberate ToolErrors; classify the original typed failure.
+            # The SDK wraps validation errors and tool failures. Classify the original.
             raise safe_error(exc.__cause__ or exc) from None
         except Exception as exc:
             raise safe_error(exc) from None
