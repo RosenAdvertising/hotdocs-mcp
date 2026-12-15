@@ -7,6 +7,8 @@ import base64
 import copy
 import logging
 import os
+import re
+import xml.etree.ElementTree as ET
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -164,6 +166,14 @@ def _require_xsd_attestation(answer_xml: str | None, answer_xml_is_xsd_validated
     if answer_xml is None:
         return
     _require_nonblank(answer_xml=answer_xml)
+    if re.search(r"<!DOCTYPE|<!ENTITY", answer_xml, re.IGNORECASE):
+        raise HotDocsError("Remove DTD and entity declarations from the Answer XML.")
+    try:
+        root = ET.fromstring(answer_xml)
+    except ET.ParseError:
+        raise HotDocsError("Supply well-formed Answer XML.") from None
+    if root.tag.rsplit("}", 1)[-1] != "AnswerSet":
+        raise HotDocsError("Supply Answer XML with an AnswerSet root element.")
     if answer_xml_is_xsd_validated is not True:
         raise HotDocsError(
             "HotDocs Answer XML requires validation against the published Answer Set XSD. "
@@ -303,7 +313,7 @@ def create_server(client: HotDocsClient | LazyClient | None = None) -> MCPServer
         work_item_id: WorkItemId,
         document_id: DocumentId,
     ) -> dict[str, Any]:
-        """Download an assembled document in a JSON-safe format."""
+        """Download the assembled draft for attorney review as base64 in JSON."""
         path = (
             f"/WorkItems/{path_id(work_item_id, 'work_item_id')}"
             f"/Documents/{path_id(document_id, 'document_id')}/Content"
@@ -469,7 +479,7 @@ def create_server(client: HotDocsClient | LazyClient | None = None) -> MCPServer
             ),
         ] = None,
     ) -> dict[str, Any]:
-        """Finish assembly and produce documents after explicit approval."""
+        """Finish assembly after explicit approval. Each document is a draft for attorney review."""
         if callback_secret is not None and callback_url is None:
             raise HotDocsError("Missing callback_url. Supply a URL or omit callback_secret.")
         path = (

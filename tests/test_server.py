@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import respx
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from hotdocs_mcp.client import HotDocsClient
 from hotdocs_mcp.config import Settings
@@ -204,6 +206,25 @@ async def test_each_tool_makes_its_documented_mocked_round_trip(
         assert request.content == b"<AnswerSet />"
 
 
+@respx.mock
+async def test_readme_example_matches_list_work_item_documents(settings: Settings) -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    example = readme.split("## Example read\n", 1)[1].split("\n## ", 1)[0]
+    request, expected = map(json.loads, re.findall(r"```json\n(.*?)\n```", example, re.DOTALL))
+    assert request["name"] == "list_work_item_documents"
+
+    respx.post(settings.auth_url).respond(200, text="token")
+    work_item_id = request["arguments"]["work_item_id"]
+    respx.get(f"{settings.api_base_url}WorkItems/{work_item_id}/Documents").respond(
+        200, json=[{"id": "doc-17"}, {"id": "doc-18"}]
+    )
+    async with HotDocsClient(settings) as hotdocs, Client(create_server(hotdocs)) as client:
+        result = await client.call_tool(request["name"], request["arguments"])
+
+    assert not result.is_error
+    assert result.structured_content.keys() == expected.keys()
+
+
 async def test_tool_catalog_has_described_typed_parameters_and_structured_outputs(
     settings: Settings,
 ) -> None:
@@ -224,6 +245,9 @@ async def test_tool_catalog_has_described_typed_parameters_and_structured_output
             assert schema.get("description"), f"{tool.name} has an undescribed parameter"
 
     by_name = {tool.name: tool for tool in tools}
+    for name in ("complete_work_item_version", "download_work_item_document"):
+        assert "draft for attorney review" in by_name[name].description
+
     for name in (
         "list_work_items",
         "list_work_group_items",
@@ -275,6 +299,7 @@ WRITES = {case.name: case for case in TOOL_CASES if case.method != "GET"}
         pytest.param({"confirm": False}, id="preview"),
         pytest.param({"confirm": "true"}, id="string"),
         pytest.param({"confirm": 1}, id="integer"),
+        pytest.param({"confirm": 0}, id="zero"),
         pytest.param({"confirm": "yes"}, id="yes"),
         pytest.param({"confirm": "false"}, id="string-false"),
         pytest.param({"confirm": None}, id="null"),
@@ -325,6 +350,16 @@ async def test_write_gate_before_authentication(settings, tool, approval, monkey
         assert result.content[0].text.startswith("VALIDATION_ERROR: confirm")
 
 
+@pytest.mark.parametrize("tool", WRITES)
+@respx.mock
+async def test_write_with_null_arguments_fails_before_authentication(settings, tool):
+    async with HotDocsClient(settings) as hotdocs:
+        server = create_server(hotdocs)
+        with pytest.raises(ToolError, match=r"^VALIDATION_ERROR:"):
+            await server.call_tool(tool, None)
+    assert not respx.calls
+
+
 @pytest.mark.parametrize(
     ("tool", "invalid"),
     [
@@ -345,6 +380,19 @@ async def test_write_gate_before_authentication(settings, tool, approval, monkey
         ("complete_work_item_version", {"work_item_id": " "}),
         ("complete_work_item_version", {"version_id": " "}),
         ("complete_work_item_version", {"callback_secret": "private-value"}),
+    ]
+    + [
+        (tool, {"answer_xml": xml, "answer_xml_is_xsd_validated": True})
+        for tool in ("create_work_item", "patch_work_item_answers")
+        for xml in (
+            "<AnswerSet>private-value",
+            "<!DOCTYPE AnswerSet><AnswerSet>private-value</AnswerSet>",
+            "<!DOCTYPE AnswerSet [<!ENTITY x 'private-value'>]><AnswerSet>&x;</AnswerSet>",
+            # These comments parse as valid XML, so only the case-insensitive guard rejects them.
+            "<AnswerSet><!-- <!dOcTyPe private-value> --></AnswerSet>",
+            "<AnswerSet><!-- <!eNtItY private-value 'x'> --></AnswerSet>",
+            "<private-value/>",
+        )
     ],
 )
 @pytest.mark.parametrize("approval", [{}, {"confirm": False}, {"confirm": True}])
@@ -357,6 +405,22 @@ async def test_invalid_write_never_previews_or_sends(settings, tool, invalid, ap
     assert result.is_error
     assert result.content[0].text.startswith("VALIDATION_ERROR:")
     assert "private-value" not in result.content[0].text
+    assert not respx.calls
+
+
+@pytest.mark.parametrize("tool", ["create_work_item", "patch_work_item_answers"])
+@respx.mock
+async def test_namespaced_answer_set_can_be_previewed(settings, tool):
+    args = WRITES[tool].arguments | {
+        "answer_xml": '<hd:AnswerSet xmlns:hd="urn:example">private-value</hd:AnswerSet>',
+        "answer_xml_is_xsd_validated": True,
+        "confirm": False,
+    }
+    async with HotDocsClient(settings) as hotdocs, Client(create_server(hotdocs)) as client:
+        result = await client.call_tool(tool, args)
+    assert not result.is_error
+    assert result.structured_content["status"] == "confirmation_required"
+    assert "private-value" not in result.model_dump_json()
     assert not respx.calls
 
 

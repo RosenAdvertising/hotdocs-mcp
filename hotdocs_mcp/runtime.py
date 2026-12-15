@@ -118,7 +118,10 @@ class SafeMCPServer(MCPServer):
             if not isinstance(tool.fn_metadata, TextPreservingMetadata):
                 tool.fn_metadata = TextPreservingMetadata(**tool.fn_metadata.model_dump())
 
-    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any] | None, context: Any = None
+    ) -> Any:
+        arguments = {} if arguments is None else arguments
         # The SDK parses JSON-looking strings before Pydantic sees them. Require
         # real JSON booleans here so neither approval nor attestation can be coerced.
         for key in ("confirm", "answer_xml_is_xsd_validated"):
