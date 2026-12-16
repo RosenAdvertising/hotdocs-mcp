@@ -8,10 +8,10 @@ import copy
 import logging
 import os
 import re
-import xml.etree.ElementTree as ET
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 from urllib.parse import urlsplit
 from uuid import UUID
+from xml.parsers import expat
 
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -27,6 +27,7 @@ from hotdocs_mcp.runtime import SafeMCPServer as MCPServer
 from hotdocs_mcp.urls import destination_https
 
 STREAMABLE_HTTP_TRANSPORT = "streamable-http"
+MAX_ANSWER_XML_DEPTH = 64
 
 INSTRUCTIONS = f"""HotDocs Advance offers 9 reads, 4 confirm-gated write or assembly
 tools, and 0 deletes. Start with template packages and version questions.
@@ -162,18 +163,46 @@ def _require_nonblank(**values: str) -> None:
             raise HotDocsError(f"{key} is blank. Supply a non-blank value.")
 
 
+def _validate_answer_xml(answer_xml: str) -> None:
+    """Check well-formedness and the root without building an answer tree."""
+    depth = 0
+
+    def reject_declaration(*_args: object) -> NoReturn:
+        raise HotDocsError("Remove DTD and entity declarations from the Answer XML.")
+
+    def start_element(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > MAX_ANSWER_XML_DEPTH:
+            raise HotDocsError(f"Limit Answer XML nesting to {MAX_ANSWER_XML_DEPTH} levels.")
+        if depth == 1 and name.rsplit("}", 1)[-1] != "AnswerSet":
+            raise HotDocsError("Supply Answer XML with an AnswerSet root element.")
+
+    def end_element(_name: str) -> None:
+        nonlocal depth
+        depth -= 1
+
+    # Preserve the existing ban on declaration markers even inside comments.
+    if re.search(r"<!DOCTYPE|<!ENTITY", answer_xml, re.IGNORECASE):
+        reject_declaration()
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.StartDoctypeDeclHandler = reject_declaration
+    parser.EntityDeclHandler = reject_declaration
+    parser.ExternalEntityRefHandler = reject_declaration
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    try:
+        parser.Parse(answer_xml, True)
+    except (expat.ExpatError, UnicodeError):
+        raise HotDocsError("Supply well-formed Answer XML.") from None
+
+
 def _require_xsd_attestation(answer_xml: str | None, answer_xml_is_xsd_validated: bool) -> None:
     if answer_xml is None:
         return
     _require_nonblank(answer_xml=answer_xml)
-    if re.search(r"<!DOCTYPE|<!ENTITY", answer_xml, re.IGNORECASE):
-        raise HotDocsError("Remove DTD and entity declarations from the Answer XML.")
-    try:
-        root = ET.fromstring(answer_xml)
-    except ET.ParseError:
-        raise HotDocsError("Supply well-formed Answer XML.") from None
-    if root.tag.rsplit("}", 1)[-1] != "AnswerSet":
-        raise HotDocsError("Supply Answer XML with an AnswerSet root element.")
+    _validate_answer_xml(answer_xml)
     if answer_xml_is_xsd_validated is not True:
         raise HotDocsError(
             "HotDocs Answer XML requires validation against the published Answer Set XSD. "

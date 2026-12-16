@@ -386,7 +386,10 @@ async def test_write_with_null_arguments_fails_before_authentication(settings, t
         for tool in ("create_work_item", "patch_work_item_answers")
         for xml in (
             "<AnswerSet>private-value",
+            "<AnswerSet/><private-value/>",
+            "<unbound:AnswerSet/>",
             "<!DOCTYPE AnswerSet><AnswerSet>private-value</AnswerSet>",
+            '<!DOCTYPE AnswerSet SYSTEM "urn:private-value"><AnswerSet/>',
             "<!DOCTYPE AnswerSet [<!ENTITY x 'private-value'>]><AnswerSet>&x;</AnswerSet>",
             # These comments parse as valid XML, so only the case-insensitive guard rejects them.
             "<AnswerSet><!-- <!dOcTyPe private-value> --></AnswerSet>",
@@ -405,6 +408,28 @@ async def test_invalid_write_never_previews_or_sends(settings, tool, invalid, ap
     assert result.is_error
     assert result.content[0].text.startswith("VALIDATION_ERROR:")
     assert "private-value" not in result.content[0].text
+    assert not respx.calls
+
+
+@pytest.mark.parametrize("tool", ["create_work_item", "patch_work_item_answers"])
+@pytest.mark.parametrize("depth", [64, 65])
+@respx.mock
+async def test_answer_xml_depth_limit(settings, tool, depth):
+    nested = "<Group>" * (depth - 1) + "private-value" + "</Group>" * (depth - 1)
+    args = WRITES[tool].arguments | {
+        "answer_xml": f"<AnswerSet>{nested}<Answer/></AnswerSet>",
+        "answer_xml_is_xsd_validated": True,
+        "confirm": False,
+    }
+    async with HotDocsClient(settings) as hotdocs, Client(create_server(hotdocs)) as client:
+        result = await client.call_tool(tool, args)
+    if depth == 64:
+        assert not result.is_error
+        assert result.structured_content["status"] == "confirmation_required"
+    else:
+        assert result.is_error
+        assert result.content[0].text.startswith("VALIDATION_ERROR:")
+    assert "private-value" not in result.model_dump_json()
     assert not respx.calls
 
 
