@@ -54,9 +54,14 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["tests/test_gold_standard_contract.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Keep the shared contract byte-identical to the upstream fixture.
+"tests/test_gold_standard_contract.py" = ["I001", "E501", "B905", "RUF001", "RUF005", "RUF007"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["hotdocs_mcp"]

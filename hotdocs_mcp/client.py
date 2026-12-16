@@ -137,6 +137,9 @@ class HotDocsClient:
         )
         if response.status_code == 401:
             await self._invalidate_token(token)
+            # Refresh on the next call, but never replay a write without fresh approval.
+            if method.upper() not in SAFE_RETRY_METHODS:
+                raise HotDocsAPIError(response)
             replacement_token = await self.authenticate()
             request_headers["Authorization"] = f"Bearer {replacement_token}"
             response = await self._send_with_retries(

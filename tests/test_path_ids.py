@@ -54,6 +54,8 @@ def sample(schema, root):
 def arguments_for(tool):
     schema = tool.parameters
     args = {k: sample(schema["properties"][k], schema) for k in schema.get("required", [])}
+    if "answer_xml" in args:
+        args["answer_xml"] = "<AnswerSet/>"
     if "confirm" in schema["properties"]:
         args["confirm"] = True
     if "post_type" in schema["properties"]:
