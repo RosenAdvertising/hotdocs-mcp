@@ -238,5 +238,5 @@ uv run --locked ruff check hotdocs_mcp/ tests/
 
 [MIT](LICENSE)
 
-Built by [Rosen Advertising](https://rosenadvertising.com/) for legal teams.<br>
-For managed hosting, see [DataLink by Rosen Advertising](https://rosenadvertising.com/datalink/?utm_source=github&utm_medium=readme-footer&utm_campaign=hotdocs-mcp).
+Built and maintained by [Rosen Advertising](https://rosenadvertising.com/).<br>
+Ask about hosting with [DataLink](https://rosenadvertising.com/datalink/?utm_source=github&utm_medium=readme-footer&utm_campaign=hotdocs-mcp).
